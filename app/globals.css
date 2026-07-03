@@ -1,0 +1,128 @@
+@import "tailwindcss";
+
+/* Light theme by default */
+:root {
+  --bg-base: #F4F6F8;
+  --bg-panel: #FFFFFF;
+  --bg-elevated: #EEF1F4;
+  
+  --accent-active: #0E7490;
+  --accent-available: #047857;
+  --accent-critical: #BE123C;
+  --accent-warning: #B45309;
+  
+  --border: #D8DEE4;
+  
+  --text-hi: #101418;
+  --text-lo: #5B6470;
+  
+  --radius-custom: 8px;
+  --radius-inner: 6px;
+}
+
+/* Dark theme selector */
+[data-theme='dark'] {
+  --bg-base: #09090B;
+  --bg-panel: #18181B;
+  --bg-elevated: #27272A;
+  
+  --accent-active: #06B6D4;
+  --accent-available: #10B981;
+  --accent-critical: #E11D48;
+  --accent-warning: #F59E0B;
+  
+  --border: #3F3F46;
+  
+  --text-hi: #FAFAFA;
+  --text-lo: #A1A1AA;
+  
+  --radius-custom: 8px;
+  --radius-inner: 6px;
+}
+
+@theme {
+  /* Set custom color utilities mapping to CSS variables */
+  --color-bg-base: var(--bg-base);
+  --color-bg-panel: var(--bg-panel);
+  --color-bg-elevated: var(--bg-elevated);
+  
+  --color-accent-active: var(--accent-active);
+  --color-accent-available: var(--accent-available);
+  --color-accent-critical: var(--accent-critical);
+  --color-accent-warning: var(--accent-warning);
+  
+  --color-border: var(--border);
+  
+  --color-text-hi: var(--text-hi);
+  --color-text-lo: var(--text-lo);
+  
+  /* Font Family variables */
+  --font-sans: var(--font-sans), sans-serif;
+  --font-mono: var(--font-mono), monospace;
+  
+  /* Radii mapping */
+  --radius-custom: var(--radius-custom);
+  --radius-inner: var(--radius-inner);
+  --radius-sm: var(--radius-inner);
+  --radius-md: var(--radius-custom);
+  --radius-lg: var(--radius-custom);
+
+  /* Tokenized shadows using color-mix */
+  --shadow-active-glow: 0 0 10px color-mix(in srgb, var(--accent-active) 15%, transparent);
+  --shadow-active-glow-lg: 0 0 15px color-mix(in srgb, var(--accent-active) 6%, transparent);
+  --shadow-active-glow-sm: 0 0 12px color-mix(in srgb, var(--accent-active) 35%, transparent);
+  --shadow-active-glow-xs: 0 0 10px color-mix(in srgb, var(--accent-active) 5%, transparent);
+  --drop-shadow-active-glow: 0 0 5px color-mix(in srgb, var(--accent-active) 50%, transparent);
+}
+
+body {
+  background-color: var(--bg-base);
+  color: var(--text-hi);
+  font-family: var(--font-sans), sans-serif;
+  margin: 0;
+  padding: 0;
+  overflow: hidden; /* No scrolling on main window */
+  height: 100vh;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Custom scrollbar matching operational air-traffic style */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-base);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: var(--radius-custom);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--accent-active);
+}
+
+/* Operational utilities */
+.mono-label {
+  font-family: var(--font-mono), monospace;
+  font-size: 0.75rem;
+  letter-spacing: 0.05em;
+}
+
+/* Token-driven entry flash animation using color-mix */
+@keyframes row-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--accent-active) 15%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.row-flash-active {
+  animation: row-flash 1.5s ease-out;
+}
