@@ -2,7 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect } from "react";
 import { Job, Unit } from "@/lib/types";
-import { useSimulation } from "./SimulationContext";
+import { useData } from "./DataProvider";
 
 export type QueueFilter = "all" | "active" | "archived" | "incoming" | "assigned" | "in_progress";
 export type FleetFilter = "all" | "available" | "on_job" | "offline";
@@ -37,7 +37,7 @@ export function useDispatchSelection() {
 }
 
 export function DispatchSelectionProvider({ children }: { children: React.ReactNode }) {
-  const { jobs, units } = useSimulation();
+  const { jobs, units } = useData();
 
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);

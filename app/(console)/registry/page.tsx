@@ -2,15 +2,20 @@
 
 import React, { useState } from "react";
 import { useSimulation } from "@/components/dashboard/SimulationContext";
+import { useData } from "@/components/dashboard/DataProvider";
 import { Badge } from "@/components/ui/Badge";
 import { UnitStatus } from "@/lib/types";
-import { Search, RotateCcw, AlertOctagon } from "lucide-react";
+import { Search, AlertOctagon, UserPlus } from "lucide-react";
 import { cn } from "@/lib/utils";
+import AddUnitModal from "@/components/dashboard/AddUnitModal";
+import { Button } from "@/components/ui/Button";
 
 export default function RegistryPage() {
-  const { units, updateUnitStatus, triggerEmergencyAlarm } = useSimulation();
+  const { units } = useData();
+  const { updateUnitStatus, triggerEmergencyAlarm } = useSimulation();
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [addOpen, setAddOpen] = useState(false);
 
   const filteredUnits = units.filter(
     (u) =>
@@ -36,8 +41,19 @@ export default function RegistryPage() {
           />
         </div>
 
-        <div className="text-[10px] font-mono text-text-lo">
-          OPERATIONAL ROSTER CAPACITY: <span className="font-bold text-accent-active">{units.length} ACTIVE DRIVERS</span>
+        <div className="flex items-center gap-4">
+          <div className="text-[10px] font-mono text-text-lo">
+            OPERATIONAL ROSTER CAPACITY: <span className="font-bold text-accent-active">{units.length} ACTIVE DRIVERS</span>
+          </div>
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => setAddOpen(true)}
+            className="gap-1.5 shrink-0"
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            ADD UNIT
+          </Button>
         </div>
       </div>
 
@@ -150,6 +166,13 @@ export default function RegistryPage() {
           <span>AUTOSAVING OVERRIDES ACTIVE</span>
         </div>
       </div>
+
+      {/* Manual Unit Registration Modal */}
+      <AddUnitModal
+        open={addOpen}
+        onClose={() => setAddOpen(false)}
+        existingPlates={units.map((u) => u.plate)}
+      />
     </main>
   );
 }

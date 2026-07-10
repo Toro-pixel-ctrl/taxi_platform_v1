@@ -1,11 +1,8 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
-import Sidebar from "@/components/layout/Sidebar";
-import Topbar from "@/components/layout/Topbar";
-import ShortcutFooter from "@/components/layout/ShortcutFooter";
-import { SimulationProvider } from "@/components/dashboard/SimulationContext";
-import { DispatchSelectionProvider } from "@/components/dashboard/DispatchSelectionContext";
+import ThemeScript from "@/components/layout/ThemeScript";
+import { AuthProvider } from "@/components/auth/AuthProvider";
 
 const inter = Inter({
   variable: "--font-sans",
@@ -29,30 +26,14 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className="h-full" suppressHydrationWarning>
+      <head>
+        <ThemeScript />
+      </head>
       <body
         suppressHydrationWarning
         className={`${inter.variable} ${jetbrainsMono.variable} antialiased bg-bg-base text-text-hi min-h-screen h-screen overflow-hidden`}
       >
-        <SimulationProvider>
-          <DispatchSelectionProvider>
-            <div className="grid grid-cols-[auto_1fr] w-screen h-screen overflow-hidden bg-bg-base text-text-hi select-none">
-              {/* Left Navigation Sidebar */}
-              <Sidebar />
-
-              {/* Main Operator Workspace */}
-              <div className="grid grid-rows-[auto_1fr_auto] h-screen overflow-hidden min-w-0">
-                {/* Top Control Bar */}
-                <Topbar />
-
-                {/* Path Content */}
-                {children}
-
-                {/* Footer hints */}
-                <ShortcutFooter />
-              </div>
-            </div>
-          </DispatchSelectionProvider>
-        </SimulationProvider>
+        <AuthProvider>{children}</AuthProvider>
       </body>
     </html>
   );

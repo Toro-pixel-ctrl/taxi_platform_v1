@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { useSimulation } from "@/components/dashboard/SimulationContext";
+import { useData } from "@/components/dashboard/DataProvider";
 import { Badge } from "@/components/ui/Badge";
 import { formatCurrency, formatElapsed } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
@@ -13,7 +13,7 @@ type SortField = "id" | "status" | "pickup" | "dropoff" | "unitId" | "price" | "
 type SortOrder = "asc" | "desc";
 
 export default function JobsPage() {
-  const { jobs, units } = useSimulation();
+  const { jobs, units } = useData();
 
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<JobStatus | "all">("all");

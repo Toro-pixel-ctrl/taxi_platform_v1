@@ -1,13 +1,18 @@
 "use client";
 
 import React, { createContext, useContext, useState, useEffect, useRef } from "react";
-import { Unit, Job, SystemLog, UnitStatus, JobStatus } from "@/lib/types";
-import { mockUnits, mockJobs } from "@/lib/mock-data";
+import { Unit, Job, SystemLog, UnitStatus, JobStatus, Base } from "@/lib/types";
+import { mockUnits, mockJobs, mockBases } from "@/lib/mock-data";
+import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { getOrgId } from "@/lib/org";
+import { mapUnitToRow, mapJobToRow, mapLogToRow, mapRowToUnit, mapRowToJob, mapRowToBase } from "@/lib/mappers";
+import { useAuth } from "@/components/auth/AuthProvider";
 
 interface SimulationContextType {
   units: Unit[];
   jobs: Job[];
   logs: SystemLog[];
+  bases: Base[];
   alarmCount: number;
   isPaused: boolean;
   simSpeed: 1 | 2 | 5 | 10;
@@ -19,6 +24,20 @@ interface SimulationContextType {
   updateUnitStatus: (unitId: string, status: UnitStatus) => void;
   updateJobStatus: (jobId: string, status: JobStatus) => void;
   addLogEntry: (message: string, level: "info" | "warning" | "critical") => void;
+  createUnit: (input: NewUnitInput) => Promise<CreateUnitResult>;
+}
+
+export interface NewUnitInput {
+  name: string;
+  plate: string;
+  type: string;
+  location: { lat: number; lng: number };
+}
+
+export interface CreateUnitResult {
+  ok: boolean;
+  code?: string;
+  error?: string;
 }
 
 const SimulationContext = createContext<SimulationContextType | undefined>(undefined);
@@ -55,15 +74,96 @@ const PASSENGER_PRESETS = [
 ];
 
 export function SimulationProvider({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+
   const [units, setUnits] = useState<Unit[]>(() => [...mockUnits]);
   const [jobs, setJobs] = useState<Job[]>(() => [...mockJobs]);
   const [logs, setLogs] = useState<SystemLog[]>([]);
+  const [bases, setBases] = useState<Base[]>(() => [...mockBases]);
   const [alarmCount, setAlarmCount] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   const [simSpeed, setSimSpeed] = useState<1 | 2 | 5 | 10>(1);
 
+  // Simulation only runs and writes while an operator session exists (Phase 2b).
+  const hasSessionRef = useRef(false);
+  useEffect(() => {
+    hasSessionRef.current = !!user;
+  }, [user]);
+  const basesRef = useRef<Base[]>(bases);
+  useEffect(() => { basesRef.current = bases; }, [bases]);
+
   const logSerialRef = useRef(1);
   const jobSerialRef = useRef(2020);
+
+  // LEADER LOCK: only ONE tab runs the simulation writer (others are realtime readers).
+  // Uses the Web Locks API — the lock is held until the tab closes.
+  const isLeaderRef = useRef(false);
+  useEffect(() => {
+    if (typeof navigator !== "undefined" && "locks" in navigator) {
+      navigator.locks.request(
+        "fleetops-simulation-leader",
+        () =>
+          new Promise<void>(() => {
+            isLeaderRef.current = true;
+          })
+      );
+    } else {
+      isLeaderRef.current = true;
+    }
+  }, []);
+
+  // Sync refs to avoid closures in setInterval tick loop
+  const isPausedRef = useRef(isPaused);
+  const simSpeedRef = useRef(simSpeed);
+  const unitsRef = useRef(units);
+  const jobsRef = useRef(jobs);
+
+  useEffect(() => { isPausedRef.current = isPaused; }, [isPaused]);
+  useEffect(() => { simSpeedRef.current = simSpeed; }, [simSpeed]);
+  useEffect(() => { unitsRef.current = units; }, [units]);
+  useEffect(() => { jobsRef.current = jobs; }, [jobs]);
+
+  // Load initial database records for simulation writer synchronization.
+  // Gated on session (Phase 2b): only fetch/write once an operator is signed in.
+  useEffect(() => {
+    if (!isSupabaseConfigured || !user) return;
+
+    const loadInitialState = async () => {
+      try {
+        const orgId = await getOrgId();
+        const { data: dbUnits } = await supabase.from("units").select("*").eq("org_id", orgId);
+        const { data: dbJobs } = await supabase.from("jobs").select("*").eq("org_id", orgId);
+
+        // Bases (read-only) — render distinct rank markers + guide idle drift.
+        const { data: dbBases } = await supabase.from("bases").select("*").eq("org_id", orgId);
+        if (dbBases && dbBases.length > 0) {
+          const mappedBases = dbBases.map(mapRowToBase);
+          setBases(mappedBases);
+          basesRef.current = mappedBases;
+        }
+
+        if (dbUnits && dbUnits.length > 0) {
+          const mappedUnits = dbUnits.map(mapRowToUnit);
+          setUnits(mappedUnits);
+          unitsRef.current = mappedUnits;
+
+          if (dbJobs && dbJobs.length > 0) {
+            setJobs(dbJobs.map((row) => mapRowToJob(row, mappedUnits)));
+            // Continue the job serial AFTER the highest existing code (avoid TX-20xx collisions on reload)
+            const maxSerial = dbJobs.reduce((m: number, r: { code?: string }) => {
+              const n = parseInt(String(r.code ?? "").replace(/\D/g, ""), 10);
+              return Number.isFinite(n) ? Math.max(m, n) : m;
+            }, jobSerialRef.current);
+            jobSerialRef.current = maxSerial + 1;
+          }
+        }
+      } catch (err) {
+        console.warn("Could not sync simulation writer state to DB, defaulting to mock seeds:", err);
+      }
+    };
+
+    loadInitialState();
+  }, [user]);
 
   // Helper to add system logs
   const addLogEntry = (message: string, level: "info" | "warning" | "critical") => {
@@ -73,15 +173,14 @@ export function SimulationProvider({ children }: { children: React.ReactNode }) 
       message,
       level,
     };
-    setLogs((prev) => [newLog, ...prev].slice(0, 100)); // Cap logs at 100 items
+    setLogs((prev) => [newLog, ...prev].slice(0, 100));
   };
 
   // Seed initial logs
   useEffect(() => {
     addLogEntry("FleetOps Core Telemetry Engine online", "info");
     addLogEntry("Awaiting operator instructions...", "info");
-    
-    // Check initial mock units emergency
+
     const emergencyUnits = mockUnits.filter((u) => u.status === "emergency");
     if (emergencyUnits.length > 0) {
       setAlarmCount(emergencyUnits.length);
@@ -103,8 +202,9 @@ export function SimulationProvider({ children }: { children: React.ReactNode }) 
   };
 
   const triggerEmergencyAlarm = (unitId?: string) => {
+    let targetUnit: Unit | undefined;
+
     setUnits((prevUnits) => {
-      // Find candidate unit
       let target: Unit | undefined;
       if (unitId) {
         target = prevUnits.find((u) => u.id === unitId);
@@ -116,11 +216,32 @@ export function SimulationProvider({ children }: { children: React.ReactNode }) 
       }
 
       if (!target) return prevUnits;
+      targetUnit = { ...target, status: "emergency" as const, lastUpdated: new Date().toISOString() };
 
-      addLogEntry(`ALERT: Unit ${target.plate} (${target.name}) triggered emergency button!`, "critical");
       setAlarmCount((prev) => prev + 1);
+      const alarmMsg = `ALERT: Unit ${target.plate} (${target.name}) triggered emergency button!`;
+      addLogEntry(alarmMsg, "critical");
 
-      return prevUnits.map((u) => (u.id === target?.id ? { ...u, status: "emergency" as const } : u));
+      // WRITER: Write alarm to DB
+      if (isSupabaseConfigured && targetUnit) {
+        const tUnit = targetUnit;
+        getOrgId().then((orgId) => {
+          const unitRow = mapUnitToRow(tUnit, orgId);
+          supabase.from("units").upsert(unitRow).then(({ error }) => {
+            if (error) console.error("Error upserting emergency unit:", error);
+          });
+
+          const logRow = mapLogToRow({
+            id: "",
+            timestamp: new Date().toISOString(),
+            message: alarmMsg,
+            level: "critical",
+          }, orgId, "emergency_alarm");
+          supabase.from("ops_events").insert(logRow).then();
+        });
+      }
+
+      return prevUnits.map((u) => (u.id === target?.id ? targetUnit! : u));
     });
   };
 
@@ -129,10 +250,32 @@ export function SimulationProvider({ children }: { children: React.ReactNode }) 
       const resolved = prevUnits.map((u) =>
         u.status === "emergency" ? { ...u, status: "available" as const, lastUpdated: new Date().toISOString() } : u
       );
+
+      setAlarmCount(0);
+      addLogEntry("All emergency alert alarms resolved by command override", "warning");
+
+      // WRITER: Write alarm resolves to DB
+      if (isSupabaseConfigured) {
+        getOrgId().then((orgId) => {
+          const rows = resolved.filter(u => prevUnits.find(prev => prev.id === u.id)?.status === "emergency").map((u) => mapUnitToRow(u, orgId));
+          if (rows.length > 0) {
+            supabase.from("units").upsert(rows).then(({ error }) => {
+              if (error) console.error("Error resolving units status:", error);
+            });
+          }
+
+          const logRow = mapLogToRow({
+            id: "",
+            timestamp: new Date().toISOString(),
+            message: "All emergency conditions resolved by operator authority",
+            level: "warning",
+          }, orgId, "emergency_resolve");
+          supabase.from("ops_events").insert(logRow).then();
+        });
+      }
+
       return resolved;
     });
-    setAlarmCount(0);
-    addLogEntry("All emergency alert alarms resolved by command override", "warning");
   };
 
   const resetToDefaults = () => {
@@ -154,9 +297,30 @@ export function SimulationProvider({ children }: { children: React.ReactNode }) 
           } else if (oldStatus !== "emergency" && status === "emergency") {
             setAlarmCount((c) => c + 1);
           }
-          
-          addLogEntry(`Unit ${u.plate} status override: ${oldStatus.toUpperCase()} → ${status.toUpperCase()}`, status === "emergency" ? "critical" : "info");
-          return { ...u, status, lastUpdated: new Date().toISOString() };
+
+          const updatedUnit = { ...u, status, lastUpdated: new Date().toISOString() };
+          const logMsg = `Unit ${u.plate} status override: ${oldStatus.toUpperCase()} → ${status.toUpperCase()}`;
+          addLogEntry(logMsg, status === "emergency" ? "critical" : "info");
+
+          // WRITER: Write unit status override to DB
+          if (isSupabaseConfigured) {
+            getOrgId().then((orgId) => {
+              const unitRow = mapUnitToRow(updatedUnit, orgId);
+              supabase.from("units").upsert(unitRow).then(({ error }) => {
+                if (error) console.error("Error upserting unit override:", error);
+              });
+
+              const logRow = mapLogToRow({
+                id: "",
+                timestamp: new Date().toISOString(),
+                message: logMsg,
+                level: status === "emergency" ? "critical" : "info",
+              }, orgId, "status_override");
+              supabase.from("ops_events").insert(logRow).then();
+            });
+          }
+
+          return updatedUnit;
         }
         return u;
       })
@@ -167,12 +331,105 @@ export function SimulationProvider({ children }: { children: React.ReactNode }) 
     setJobs((prev) =>
       prev.map((j) => {
         if (j.id === jobId) {
-          addLogEntry(`Job ${j.id} status update: ${j.status.toUpperCase()} → ${status.toUpperCase()}`, "info");
-          return { ...j, status };
+          const updatedJob = { ...j, status };
+          const logMsg = `Job ${j.id} status update: ${j.status.toUpperCase()} → ${status.toUpperCase()}`;
+          addLogEntry(logMsg, "info");
+
+          // WRITER: Write job status update to DB
+          if (isSupabaseConfigured) {
+            getOrgId().then((orgId) => {
+              const jobRow = mapJobToRow(updatedJob, orgId, unitsRef.current);
+              supabase.from("jobs").upsert(jobRow).then(({ error }) => {
+                if (error) console.error("Error upserting job update:", error);
+              });
+
+              const logRow = mapLogToRow({
+                id: "",
+                timestamp: new Date().toISOString(),
+                message: logMsg,
+                level: "info",
+              }, orgId, "job_status_update");
+              supabase.from("ops_events").insert(logRow).then();
+            });
+          }
+
+          return updatedJob;
         }
         return j;
       })
     );
+  };
+
+  // Manual unit registration (operator adds a new vehicle from /registry).
+  // Writes through the same data layer as the tick: org-scoped upsert keyed by
+  // (org_id, code) so it appears in every panel and on the map via Realtime.
+  const createUnit = async (input: NewUnitInput): Promise<CreateUnitResult> => {
+    // Auto-generate the next U-1xx code from the highest existing code.
+    const maxNum = unitsRef.current.reduce((m, u) => {
+      const n = parseInt(u.id.replace(/\D/g, ""), 10);
+      return Number.isFinite(n) ? Math.max(m, n) : m;
+    }, 100);
+    const newCode = `U-${maxNum + 1}`;
+
+    const newUnit: Unit = {
+      id: newCode,
+      status: "available",
+      name: input.name.trim(),
+      plate: input.plate.trim(),
+      type: input.type.trim(),
+      location: { lat: input.location.lat, lng: input.location.lng },
+      lastUpdated: new Date().toISOString(),
+      bearing: 0,
+    };
+
+    const logMsg = `New unit ${newCode} (${newUnit.plate} · ${newUnit.name}) registered and deployed`;
+
+    // WRITER: persist to DB first so we can surface insert errors to the operator.
+    if (isSupabaseConfigured) {
+      try {
+        const orgId = await getOrgId();
+        const row = mapUnitToRow(newUnit, orgId);
+        const { data, error } = await supabase
+          .from("units")
+          .upsert(row, { onConflict: "org_id,code" })
+          .select("id")
+          .single();
+
+        if (error) {
+          console.error("Error creating unit:", error);
+          return { ok: false, error: error.message };
+        }
+
+        // Reconcile the DB-generated UUID back into local state so subsequent
+        // tick upserts (keyed by primary id) match this row instead of colliding.
+        const dbId = data?.id as string | undefined;
+        setUnits((prev) => [...prev, { ...newUnit, dbId }]);
+        unitsRef.current = [...unitsRef.current, { ...newUnit, dbId }];
+
+        addLogEntry(logMsg, "info");
+        supabase
+          .from("ops_events")
+          .insert(
+            mapLogToRow(
+              { id: "", timestamp: new Date().toISOString(), message: logMsg, level: "info" },
+              orgId,
+              "unit_created"
+            )
+          )
+          .then();
+
+        return { ok: true, code: newCode };
+      } catch (err) {
+        console.error("createUnit failed:", err);
+        return { ok: false, error: err instanceof Error ? err.message : "Unknown error" };
+      }
+    }
+
+    // LOCAL fallback: no DB, just add to in-memory simulation state.
+    setUnits((prev) => [...prev, newUnit]);
+    unitsRef.current = [...unitsRef.current, newUnit];
+    addLogEntry(logMsg, "info");
+    return { ok: true, code: newCode };
   };
 
   // Helper coordinate geometries
@@ -188,153 +445,207 @@ export function SimulationProvider({ children }: { children: React.ReactNode }) 
     return Math.sqrt((lat2 - lat1) ** 2 + (lng2 - lng1) ** 2);
   };
 
-  // Main simulation tick loop
+  // Main simulation tick loop: runs once per second (1000ms)
+  // Scaling coordinate displacements based on speed multiplier to avoid database writes flooding.
   useEffect(() => {
-    if (isPaused) return;
-
-    // Define tick rate: speed 1x = 1000ms, 2x = 500ms, 5x = 200ms, 10x = 100ms
-    const intervalTime = 1000 / simSpeed;
-    let tickCount = 0;
-
     const interval = setInterval(() => {
-      tickCount++;
+      // Return early if paused, if another tab is the leader, or if no session
+      // exists (Phase 2b: the writer only runs while an operator is signed in).
+      if (isPausedRef.current || !isLeaderRef.current || !hasSessionRef.current) return;
 
-      // 1. Move units & update job details
-      setUnits((prevUnits) => {
-        return prevUnits.map((unit) => {
-          // Skip offline units
-          if (unit.status === "offline") return unit;
+      const activeSpeed = simSpeedRef.current;
+      const currentUnits = unitsRef.current;
+      const currentJobs = jobsRef.current;
 
-          // Find active job assigned to this unit
-          const activeJob = jobs.find(
-            (j) =>
-              j.unitId === unit.id &&
-              (j.status === "assigned" || j.status === "in_progress")
-          );
+      let unitsChanged = false;
+      const nextUnits = currentUnits.map((unit) => {
+        if (unit.status === "offline") return unit;
 
-          if (activeJob) {
-            let targetCoords = activeJob.pickupCoords;
-            if (activeJob.status === "in_progress") {
-              targetCoords = activeJob.dropoffCoords;
-            }
+        const activeJob = currentJobs.find(
+          (j) =>
+            j.unitId === unit.id &&
+            (j.status === "assigned" || j.status === "in_progress")
+        );
 
-            const dist = computeDistance(
-              unit.location.lat,
-              unit.location.lng,
-              targetCoords.lat,
-              targetCoords.lng
-            );
-
-            // Transition thresholds
-            if (dist < 0.001) {
-              if (activeJob.status === "assigned") {
-                // Arrived at pickup -> pick up passenger
-                setTimeout(() => {
-                  setJobs((prevJobs) =>
-                    prevJobs.map((j) =>
-                      j.id === activeJob.id ? { ...j, status: "in_progress" as const, elapsedSeconds: 0 } : j
-                    )
-                  );
-                  addLogEntry(`Job ${activeJob.id}: Unit ${unit.plate} picked up passenger. In transit to destination.`, "info");
-                }, 0);
-              } else {
-                // Arrived at dropoff -> complete job
-                setTimeout(() => {
-                  setJobs((prevJobs) =>
-                    prevJobs.map((j) =>
-                      j.id === activeJob.id ? { ...j, status: "completed" as const, etaMinutes: 0 } : j
-                    )
-                  );
-                  setUnits((prevU) =>
-                    prevU.map((u) =>
-                      u.id === unit.id ? { ...u, status: "available" as const, lastUpdated: new Date().toISOString() } : u
-                    )
-                  );
-                  addLogEntry(`Job ${activeJob.id}: Completed successfully by ${unit.plate}. Fare: £${activeJob.price.toFixed(2)}`, "info");
-                }, 0);
-              }
-              return unit;
-            }
-
-            // Adjust bearing towards target point
-            const targetBearing = computeBearing(
-              unit.location.lat,
-              unit.location.lng,
-              targetCoords.lat,
-              targetCoords.lng
-            );
-
-            // Move unit location towards target along calculated bearing (with 0.00008 lat/lng degrees drift per tick)
-            const rad = (targetBearing * Math.PI) / 180;
-            const step = 0.0001 + (Math.random() - 0.5) * 0.00004; // realistic speed variation
-
-            const nextLat = unit.location.lat + Math.cos(rad) * step;
-            const nextLng = unit.location.lng + Math.sin(rad) * step;
-
-            return {
-              ...unit,
-              location: { lat: nextLat, lng: nextLng },
-              bearing: targetBearing,
-              lastUpdated: new Date().toISOString(),
-            };
-          } else if (unit.status === "available") {
-            // Idle wandering coordinate drift (just simulation filler)
-            const driftRad = (unit.bearing * Math.PI) / 180;
-            const nextLat = unit.location.lat + Math.cos(driftRad) * 0.00001;
-            const nextLng = unit.location.lng + Math.sin(driftRad) * 0.00001;
-            
-            // Randomly steer bearing occasionally
-            let nextBearing = unit.bearing;
-            if (Math.random() < 0.08) {
-              nextBearing = (unit.bearing + Math.round((Math.random() - 0.5) * 45)) % 360;
-              if (nextBearing < 0) nextBearing += 360;
-            }
-
-            return {
-              ...unit,
-              location: { lat: nextLat, lng: nextLng },
-              bearing: nextBearing,
-            };
+        if (activeJob) {
+          unitsChanged = true;
+          let targetCoords = activeJob.pickupCoords;
+          if (activeJob.status === "in_progress") {
+            targetCoords = activeJob.dropoffCoords;
           }
 
-          return unit;
-        });
+          const dist = computeDistance(
+            unit.location.lat,
+            unit.location.lng,
+            targetCoords.lat,
+            targetCoords.lng
+          );
+
+          if (dist < 0.001) {
+            // Transitions triggered locally, wrote details inside setJobs callbacks below
+            if (activeJob.status === "assigned") {
+              setTimeout(() => {
+                const logMsg = `Job ${activeJob.id}: Unit ${unit.plate} picked up passenger. In transit to destination.`;
+                addLogEntry(logMsg, "info");
+
+                const updatedJob: Job = { ...activeJob, status: "in_progress" as const, elapsedSeconds: 0 };
+                setJobs((prev) => prev.map((j) => (j.id === activeJob.id ? updatedJob : j)));
+
+                // WRITER: Write transition to DB
+                if (isSupabaseConfigured) {
+                  getOrgId().then((orgId) => {
+                    const jobRow = mapJobToRow(updatedJob, orgId, currentUnits);
+                    supabase.from("jobs").upsert(jobRow).then();
+
+                    const logRow = mapLogToRow({
+                      id: "",
+                      timestamp: new Date().toISOString(),
+                      message: logMsg,
+                      level: "info",
+                    }, orgId, "passenger_pickup");
+                    supabase.from("ops_events").insert(logRow).then();
+                  });
+                }
+              }, 0);
+            } else {
+              setTimeout(() => {
+                const logMsg = `Job ${activeJob.id}: Completed successfully by ${unit.plate}. Fare: £${activeJob.price.toFixed(2)}`;
+                addLogEntry(logMsg, "info");
+
+                const completedJob: Job = { ...activeJob, status: "completed" as const, etaMinutes: 0 };
+                const availableUnit: Unit = { ...unit, status: "available" as const, lastUpdated: new Date().toISOString() };
+
+                setJobs((prev) => prev.map((j) => (j.id === activeJob.id ? completedJob : j)));
+                setUnits((prev) => prev.map((u) => (u.id === unit.id ? availableUnit : u)));
+
+                // WRITER: Write transition to DB
+                if (isSupabaseConfigured) {
+                  getOrgId().then((orgId) => {
+                    const jobRow = mapJobToRow(completedJob, orgId, currentUnits);
+                    supabase.from("jobs").upsert(jobRow).then();
+
+                    const unitRow = mapUnitToRow(availableUnit, orgId);
+                    supabase.from("units").upsert(unitRow).then();
+
+                    const logRow = mapLogToRow({
+                      id: "",
+                      timestamp: new Date().toISOString(),
+                      message: logMsg,
+                      level: "info",
+                    }, orgId, "job_complete");
+                    supabase.from("ops_events").insert(logRow).then();
+                  });
+                }
+              }, 0);
+            }
+            return unit;
+          }
+
+          const targetBearing = computeBearing(
+            unit.location.lat,
+            unit.location.lng,
+            targetCoords.lat,
+            targetCoords.lng
+          );
+
+          const rad = (targetBearing * Math.PI) / 180;
+          // Scale coordinate step by speed ratio
+          const baseStep = 0.0005 + (Math.random() - 0.5) * 0.0001; // ~2 min per leg at 1x (was ~8 min → queue starved)
+          const speedStep = baseStep * activeSpeed;
+
+          const nextLat = unit.location.lat + Math.cos(rad) * speedStep;
+          const nextLng = unit.location.lng + Math.sin(rad) * speedStep;
+
+          return {
+            ...unit,
+            location: { lat: nextLat, lng: nextLng },
+            bearing: targetBearing,
+            lastUpdated: new Date().toISOString(),
+          };
+        } else if (unit.status === "available") {
+          // Available units drift toward the NEAREST base and idle there with a
+          // small per-unit cluster offset so they ring the rank instead of stacking.
+          const basesList = basesRef.current;
+          if (basesList.length === 0) return unit;
+
+          let nearest = basesList[0];
+          let nearestDist = computeDistance(
+            unit.location.lat, unit.location.lng,
+            nearest.location.lat, nearest.location.lng
+          );
+          for (const b of basesList) {
+            const d = computeDistance(unit.location.lat, unit.location.lng, b.location.lat, b.location.lng);
+            if (d < nearestDist) { nearestDist = d; nearest = b; }
+          }
+
+          // Stable offset from the unit code so each car parks at its own spot.
+          const hash = unit.id.split("").reduce((a, c) => a + c.charCodeAt(0), 0);
+          const angle = (hash % 360) * (Math.PI / 180);
+          const ringRadius = 0.0009; // ~100m
+          const targetLat = nearest.location.lat + Math.cos(angle) * ringRadius;
+          const targetLng = nearest.location.lng + Math.sin(angle) * ringRadius;
+
+          const distToTarget = computeDistance(unit.location.lat, unit.location.lng, targetLat, targetLng);
+          if (distToTarget < 0.0004) {
+            return unit; // Idling at the rank — no movement.
+          }
+
+          unitsChanged = true;
+          const bearingToBase = computeBearing(unit.location.lat, unit.location.lng, targetLat, targetLng);
+          const rad = (bearingToBase * Math.PI) / 180;
+          const step = Math.min(distToTarget, 0.0004 * activeSpeed);
+
+          return {
+            ...unit,
+            location: {
+              lat: unit.location.lat + Math.cos(rad) * step,
+              lng: unit.location.lng + Math.sin(rad) * step,
+            },
+            bearing: bearingToBase,
+            lastUpdated: new Date().toISOString(),
+          };
+        }
+
+        return unit;
       });
 
-      // 2. Increment active job elapsed counters & decrement ETAs
+      // Update state locally
+      if (unitsChanged) {
+        setUnits(nextUnits);
+
+        // WRITER: Batch update shifted unit positions to DB (max 1 write per second)
+        if (isSupabaseConfigured) {
+          getOrgId().then((orgId) => {
+            const movedUnits = nextUnits.filter((u) => u.status !== "offline");
+            if (movedUnits.length > 0) {
+              const rows = movedUnits.map((u) => mapUnitToRow(u, orgId));
+              supabase.from("units").upsert(rows).then(({ error }) => {
+                if (error) console.error("Error batch-upserting units coordinates:", error);
+              });
+            }
+          });
+        }
+      }
+
+      // Increment elapsed ticks on jobs
       setJobs((prevJobs) => {
         return prevJobs.map((job) => {
           if (job.status === "incoming" || job.status === "assigned" || job.status === "in_progress") {
-            const nextSeconds = (job.elapsedSeconds || 0) + 1;
-            
-            let nextEta = job.etaMinutes;
-            // Every 10 ticks, decrement ETA if above 1
-            if (tickCount % 10 === 0 && job.etaMinutes && job.etaMinutes > 1) {
-              nextEta = job.etaMinutes - 1;
-            }
-
             return {
               ...job,
-              elapsedSeconds: nextSeconds,
-              etaMinutes: nextEta,
+              elapsedSeconds: (job.elapsedSeconds || 0) + 1,
             };
           }
           return job;
         });
       });
 
-      // 3. Auto Dispatch incoming requests (every 6 ticks)
-      if (tickCount % 6 === 0) {
-        setJobs((prevJobs) => {
-          const firstIncoming = prevJobs.find((j) => j.status === "incoming");
-          if (!firstIncoming) return prevJobs;
-
-          // Find available units
-          setUnits((prevUnits) => {
-            const availables = prevUnits.filter((u) => u.status === "available");
-            if (availables.length === 0) return prevUnits;
-
-            // Pick closest available unit
+      // 3. Auto Dispatch incoming requests (aggressive: queue must drain fast)
+      if (Math.random() < 0.35) {
+        const firstIncoming = currentJobs.find((j) => j.status === "incoming");
+        if (firstIncoming) {
+          const availables = nextUnits.filter((u) => u.status === "available");
+          if (availables.length > 0) {
             let closestUnit = availables[0];
             let minDist = computeDistance(
               closestUnit.location.lat,
@@ -356,37 +667,46 @@ export function SimulationProvider({ children }: { children: React.ReactNode }) 
               }
             });
 
-            // Assign closest unit
-            setTimeout(() => {
-              setJobs((currJobs) =>
-                currJobs.map((j) =>
-                  j.id === firstIncoming.id
-                    ? {
-                        ...j,
-                        status: "assigned" as const,
-                        unitId: closestUnit.id,
-                        etaMinutes: Math.max(3, Math.round(minDist * 400)), // dynamic ETA based on distance
-                      }
-                    : j
-                )
-              );
-              addLogEntry(
-                `Job ${firstIncoming.id} auto-dispatched to unit ${closestUnit.plate} (${closestUnit.name}). Dist: ${(minDist * 100).toFixed(1)}km`,
-                "info"
-              );
-            }, 0);
+            const logMsg = `Job ${firstIncoming.id} auto-dispatched to unit ${closestUnit.plate} (${closestUnit.name}). Dist: ${(minDist * 100).toFixed(1)}km`;
+            addLogEntry(logMsg, "info");
 
-            return prevUnits.map((u) =>
-              u.id === closestUnit.id ? { ...u, status: "on_job" as const } : u
-            );
-          });
+            const updatedJob: Job = {
+              ...firstIncoming,
+              status: "assigned" as const,
+              unitId: closestUnit.id,
+              etaMinutes: Math.max(3, Math.round(minDist * 400)),
+            };
 
-          return prevJobs;
-        });
+            const assignedUnit: Unit = { ...closestUnit, status: "on_job" as const };
+
+            setJobs((prev) => prev.map((j) => (j.id === firstIncoming.id ? updatedJob : j)));
+            setUnits((prev) => prev.map((u) => (u.id === closestUnit.id ? assignedUnit : u)));
+
+            // WRITER: Write auto-dispatch to DB
+            if (isSupabaseConfigured) {
+              getOrgId().then((orgId) => {
+                const jobRow = mapJobToRow(updatedJob, orgId, nextUnits);
+                supabase.from("jobs").upsert(jobRow).then();
+
+                const unitRow = mapUnitToRow(assignedUnit, orgId);
+                supabase.from("units").upsert(unitRow).then();
+
+                const logRow = mapLogToRow({
+                  id: "",
+                  timestamp: new Date().toISOString(),
+                  message: logMsg,
+                  level: "info",
+                }, orgId, "job_dispatch");
+                supabase.from("ops_events").insert(logRow).then();
+              });
+            }
+          }
+        }
       }
 
-      // 4. Generate new incoming booking request (every 18 ticks)
-      if (tickCount % 18 === 0 && Math.random() < 0.8) {
+      // 4. Generate new incoming booking request — CAPPED: never flood the queue
+      const incomingCount = currentJobs.filter((j) => j.status === "incoming").length;
+      if (Math.random() < 0.04 && incomingCount < 5) {
         const pickupPreset = ADDR_PRESETS[Math.floor(Math.random() * ADDR_PRESETS.length)];
         let dropoffPreset = ADDR_PRESETS[Math.floor(Math.random() * ADDR_PRESETS.length)];
         while (dropoffPreset.pickup === pickupPreset.pickup) {
@@ -408,13 +728,32 @@ export function SimulationProvider({ children }: { children: React.ReactNode }) 
           dropoffCoords: { lat: dropoffPreset.lat, lng: dropoffPreset.lng },
         };
 
-        setJobs((prev) => [newJob, ...prev].slice(0, 50)); // cap total jobs at 50 to maintain memory/performance
-        addLogEntry(`New incoming booking request: ${newJobId} (${newJob.pickup.split(",")[0]} → ${newJob.dropoff.split(",")[0]})`, "info");
+        const logMsg = `New incoming booking request: ${newJobId} (${newJob.pickup.split(",")[0]} → ${newJob.dropoff.split(",")[0]})`;
+        addLogEntry(logMsg, "info");
+
+        setJobs((prev) => [newJob, ...prev].slice(0, 50));
+
+        // WRITER: Write new job request to DB
+        if (isSupabaseConfigured) {
+          getOrgId().then((orgId) => {
+            const jobRow = mapJobToRow(newJob, orgId, nextUnits);
+            supabase.from("jobs").upsert(jobRow).then();
+
+            const logRow = mapLogToRow({
+              id: "",
+              timestamp: new Date().toISOString(),
+              message: logMsg,
+              level: "info",
+            }, orgId, "new_incoming_job");
+            supabase.from("ops_events").insert(logRow).then();
+          });
+        }
       }
-    }, intervalTime);
+
+    }, 1000);
 
     return () => clearInterval(interval);
-  }, [isPaused, simSpeed, jobs]);
+  }, []);
 
   return (
     <SimulationContext.Provider
@@ -422,6 +761,7 @@ export function SimulationProvider({ children }: { children: React.ReactNode }) 
         units,
         jobs,
         logs,
+        bases,
         alarmCount,
         isPaused,
         simSpeed,
@@ -433,6 +773,7 @@ export function SimulationProvider({ children }: { children: React.ReactNode }) 
         updateUnitStatus,
         updateJobStatus,
         addLogEntry,
+        createUnit,
       }}
     >
       {children}

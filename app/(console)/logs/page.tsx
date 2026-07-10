@@ -2,12 +2,14 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { useSimulation } from "@/components/dashboard/SimulationContext";
+import { useData } from "@/components/dashboard/DataProvider";
 import { Terminal, Scroll, Pause, Play, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
 
 export default function LogsPage() {
-  const { logs, addLogEntry } = useSimulation();
+  const { logs } = useData();
+  const { addLogEntry } = useSimulation();
 
   const [isHovered, setIsHovered] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);

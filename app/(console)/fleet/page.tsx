@@ -3,13 +3,14 @@
 import React, { useState } from "react";
 import MapEngine from "@/components/dashboard/MapEngine";
 import { useSimulation } from "@/components/dashboard/SimulationContext";
+import { useData } from "@/components/dashboard/DataProvider";
 import { useDispatchSelection } from "@/components/dashboard/DispatchSelectionContext";
 import { Badge } from "@/components/ui/Badge";
 import { cn } from "@/lib/utils";
 import { ChevronLeft, ChevronRight, Search, Navigation } from "lucide-react";
 
 export default function FleetPage() {
-  const { units, jobs } = useSimulation();
+  const { units, jobs, bases } = useData();
   const { selectedUnitId, selectUnit } = useDispatchSelection();
 
   const [isOpen, setIsOpen] = useState(true);
@@ -27,7 +28,7 @@ export default function FleetPage() {
   return (
     <main className="relative w-full h-full min-h-0 bg-bg-base p-2">
       {/* Fullscreen Map Canvas */}
-      <MapEngine jobs={jobs} units={units} />
+      <MapEngine jobs={jobs} units={units} bases={bases} />
 
       {/* Collapsible Unit Overlay Panel */}
       <div

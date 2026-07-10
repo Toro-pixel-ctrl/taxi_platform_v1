@@ -1,10 +1,12 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { Clock, Plus, ShieldAlert, User, Sun, Moon, AlertTriangle } from "lucide-react";
+import { Clock, ShieldAlert, User, Sun, Moon, AlertTriangle, LogOut } from "lucide-react";
 import { Button } from "../ui/Button";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useSimulation } from "../dashboard/SimulationContext";
+import { useData } from "../dashboard/DataProvider";
+import { useAuth } from "../auth/AuthProvider";
 import { cn } from "@/lib/utils";
 
 const PAGE_TITLES: Record<string, string> = {
@@ -18,7 +20,16 @@ const PAGE_TITLES: Record<string, string> = {
 
 export default function Topbar() {
   const pathname = usePathname();
+  const router = useRouter();
   const { alarmCount, triggerEmergencyAlarm } = useSimulation();
+  const { connectionStatus } = useData();
+  const { user, signOut } = useAuth();
+
+  const handleSignOut = async () => {
+    await signOut();
+    router.replace("/sign-in");
+    router.refresh();
+  };
 
   const [mounted, setMounted] = useState(false);
   const [time, setTime] = useState<Date | null>(null);
@@ -75,6 +86,25 @@ export default function Topbar() {
         <h1 className="font-sans font-bold text-sm tracking-wide text-text-hi">
           {pageTitle}
         </h1>
+        
+        {/* Connection Status Chip */}
+        <div
+          className={cn(
+            "flex items-center gap-1.5 px-2 py-0.5 rounded-sm border font-mono text-[8px] font-bold tracking-wider select-none shrink-0",
+            connectionStatus === "LIVE" && "bg-accent-available/10 border-accent-available/30 text-accent-available",
+            connectionStatus === "LOCAL" && "bg-accent-warning/10 border-accent-warning/35 text-accent-warning",
+            connectionStatus === "SYNCING" && "bg-accent-warning/10 border-accent-warning/20 text-accent-warning/80 animate-pulse"
+          )}
+        >
+          <span className={cn(
+            "w-1 h-1 rounded-full",
+            connectionStatus === "LIVE" && "bg-accent-available",
+            connectionStatus === "LOCAL" && "bg-accent-warning",
+            connectionStatus === "SYNCING" && "bg-accent-warning animate-ping"
+          )} />
+          <span>{connectionStatus}</span>
+        </div>
+
         {hasActiveAlarms && (
           <div className="flex items-center gap-1.5 px-2 py-0.5 bg-accent-critical/20 border border-accent-critical/40 rounded-sm text-accent-critical animate-pulse">
             <AlertTriangle className="w-3.5 h-3.5" />
@@ -122,16 +152,25 @@ export default function Topbar() {
           )}
         </button>
 
-        {/* Operator Profile */}
-        <div className="flex items-center gap-2 border border-border px-2.5 py-1 rounded-sm bg-bg-base/30">
+        {/* Operator Session */}
+        <div className="flex items-center gap-2 border border-border pl-2.5 pr-1 py-1 rounded-sm bg-bg-base/30">
           <div className="relative">
             <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-accent-available" />
             <User className="w-3.5 h-3.5 text-text-lo" />
           </div>
-          <div className="flex flex-col text-left">
-            <span className="text-[10px] font-sans font-semibold text-text-hi leading-tight">Alex Mercer</span>
+          <div className="flex flex-col text-left min-w-0 max-w-[160px]">
+            <span className="text-[10px] font-sans font-semibold text-text-hi leading-tight truncate">
+              {user?.email ?? "Operator"}
+            </span>
             <span className="text-[9px] font-mono text-accent-available leading-none">ON DUTY</span>
           </div>
+          <button
+            onClick={handleSignOut}
+            title="Sign out"
+            className="p-1 ml-0.5 border-l border-border/60 text-text-lo hover:text-accent-critical transition-colors cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+          </button>
         </div>
 
         {/* Quick Actions */}

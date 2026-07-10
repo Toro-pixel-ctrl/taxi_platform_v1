@@ -2,9 +2,9 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import Map, { NavigationControl, Marker, Source, Layer, MapRef } from "react-map-gl/maplibre";
-import { MapPin, User } from "lucide-react";
+import { MapPin, User, Landmark } from "lucide-react";
 import { useDispatchSelection } from "./DispatchSelectionContext";
-import { Job, Unit } from "@/lib/types";
+import { Job, Unit, Base } from "@/lib/types";
 import { formatCurrency } from "@/lib/utils";
 import { Badge } from "../ui/Badge";
 import MapPlaceholder from "./MapPlaceholder";
@@ -16,9 +16,10 @@ import "maplibre-gl/dist/maplibre-gl.css";
 interface MapEngineProps {
   jobs: Job[];
   units: Unit[];
+  bases?: Base[];
 }
 
-export default function MapEngine({ jobs, units }: MapEngineProps) {
+export default function MapEngine({ jobs, units, bases = [] }: MapEngineProps) {
   const mapKey = process.env.NEXT_PUBLIC_MAPTILER_KEY;
 
   const { selectedJobId, selectedUnitId, selectUnit } = useDispatchSelection();
@@ -107,6 +108,20 @@ export default function MapEngine({ jobs, units }: MapEngineProps) {
         >
           {/* Zoom Controls HUD */}
           <NavigationControl position="bottom-right" showCompass={true} />
+
+          {/* Base / Rank Markers — distinct square badge, clearly not a car */}
+          {bases.map((base) => (
+            <Marker key={base.id} latitude={base.location.lat} longitude={base.location.lng}>
+              <div className="relative group flex flex-col items-center select-none">
+                <div className="w-6 h-6 rounded-sm bg-bg-panel border-2 border-accent-active flex items-center justify-center shadow-active-glow-xs">
+                  <Landmark className="w-3.5 h-3.5 text-accent-active" />
+                </div>
+                <div className="absolute bottom-8 bg-bg-panel border border-border text-[8px] font-mono font-bold text-text-hi px-1 py-0.5 rounded-sm opacity-0 group-hover:opacity-100 transition-opacity duration-150 whitespace-nowrap shadow-active-glow-xs z-30 pointer-events-none">
+                  {base.name} · CAP {base.capacity}
+                </div>
+              </div>
+            </Marker>
+          ))}
 
           {/* Unit Vehicle Markers */}
           {units.map((unit) => {

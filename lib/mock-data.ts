@@ -1,7 +1,28 @@
-import { Unit, Job } from "./types";
+import { Unit, Job, Base } from "./types";
 
 // Base reference time for establishing mock dates
 const now = new Date();
+
+// Local-mode fallback for the read-only `bases` table (mirrors the seeded
+// London ranks so bases render even without a DB connection).
+export const mockBases: Base[] = [
+  {
+    id: "mock-base-kings-cross",
+    name: "King's Cross Rank",
+    location: { lat: 51.5316, lng: -0.1233 },
+    capacity: 6,
+    kind: "rank",
+    parentBaseId: null,
+  },
+  {
+    id: "mock-base-waterloo",
+    name: "Waterloo Rank",
+    location: { lat: 51.5031, lng: -0.1132 },
+    capacity: 4,
+    kind: "rank",
+    parentBaseId: null,
+  },
+];
 
 export const mockUnits: Unit[] = [
   {

@@ -28,6 +28,13 @@ export default function BookingQueue({ jobs }: BookingQueueProps) {
   const [loading, setLoading] = useState(true);
   const shouldReduceMotion = useReducedMotion();
 
+  // Live clock so waiting timers tick from createdAt (DB rows don't carry elapsed)
+  const [nowTs, setNowTs] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNowTs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
   // Simulate brief initial load to demonstrate skeletons
   useEffect(() => {
     const timer = setTimeout(() => setLoading(false), 800);
@@ -223,9 +230,9 @@ export default function BookingQueue({ jobs }: BookingQueueProps) {
 
                     {/* ETA or Elapsed Time */}
                     <div className="w-14 text-right">
-                      {job.status === "incoming" && job.elapsedSeconds !== undefined && (
+                      {job.status === "incoming" && (
                         <span className="font-mono text-[10px] font-bold text-accent-warning">
-                          {formatElapsed(job.elapsedSeconds)}
+                          {formatElapsed(Math.max(0, Math.floor((nowTs - new Date(job.createdAt).getTime()) / 1000)))}
                         </span>
                       )}
                       {job.status === "assigned" && job.etaMinutes !== undefined && (
